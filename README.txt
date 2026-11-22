@@ -43,3 +43,5 @@ Versao 1.2.1: aba Lojas dedicada; migracao automatica do campo Loja dos charutos
 Versao 1.3.0: fluxo Fumei um com avaliacao/comentarios/tempo/sabores; historico de degustacoes; registro retroativo; financeiro com investimento acumulado, valor consumido e saldo; historico de compras por lote; nova compra; custo FIFO; icone externo com novos nomes fisicos para iOS.
 
 Versao 1.3.1: avaliacao guiada no registro de fumada, com significados de 1 Ruim a 5 Excelente e suporte a meios pontos.
+
+Versao 1.6.0: aba Fumei na barra inferior com listagem de todas as fumadas ordenadas da mais recente para a mais antiga; exibicao das caracteristicas cadastradas do charuto (foto, nome, origem, forca, vitola e composicao) e dados da fumada (data, nota, tempo real, sabores e comentarios); total de fumadas e busca por nome; edicao de qualquer campo da fumada pelo dialogo #smokeDlg sem alterar estoque, custo ou retroactive; recalculo automatico de nota e tempo medio; atalho para edicao dos dados do charuto; geracao automatica de IDs para fumadas legadas; navegacao inferior ajustada para 5 abas.
