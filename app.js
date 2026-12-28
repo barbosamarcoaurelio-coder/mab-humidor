@@ -1,6 +1,6 @@
 'use strict';
 /* MAB Humidor 2.0 — dados no aparelho (IndexedDB + localStorage), sem servidor. */
-const VERSION = '2.0.1', DB = 'mab-humidor-db', STORE = 'cigars', SAFETY_DB = 'mab-humidor-pre-v2';
+const VERSION = '2.0.2', DB = 'mab-humidor-db', STORE = 'cigars', SAFETY_DB = 'mab-humidor-pre-v2';
 const KEY = { suppliers: 'mab-suppliers', settings: 'mab-settings', backup: 'mab-last-backup', readings: 'mab-readings', wishes: 'mab-wishlist', timer: 'mab-timer' };
 const DEFAULTS = { scoreScale: 5, goodThreshold: .72, referencePrice: 80, humMin: 65, humMax: 72, tempMin: 16, tempMax: 21 };
 const BACKUP_DAYS = 7, FORGOTTEN_DAYS = 180, LOW_STOCK = 2;
@@ -95,6 +95,24 @@ function gapWhy(c) {
   if (adj) why.push(`acerto de contagem de ${adj > 0 ? '+' : '−'}${plural(Math.abs(adj), 'unidade', 'unidades')}`);
   return why.join(' · ') || 'custo das fumadas diferente do preço da compra';
 }
+/* Transforma em compra o que foi fumado ou contado sem compra. O estoque não muda; presentes e perdas ficam como estão. */
+function asBought(c) {
+  if (!gap(c)) return c;
+  let lots = lotsOf(c).map(p => ({ ...p }));
+  /* Lote novo entra como o mais antigo, para ser o primeiro consumido. */
+  const add = (q, price, date) => {
+    let p = lots.find(x => x.status !== 'Em transito' && +x.unitPrice === +price);
+    if (p) p.quantity = +p.quantity + q;
+    else { date = [date || today(), ...lots.map(x => x.date).filter(Boolean)].sort()[0]; lots.unshift(p = { id: uid(), date, receivedDate: date, supplierId: c.supplierId || '', quantity: q, unitPrice: +price, status: 'Disponivel' }) }
+    return p.id;
+  };
+  const smokeHistory = smokesOf(c).map(s => s.retroactive && +s.cost ? { ...s, retroactive: false, lotId: add(1, s.cost, s.date) } : s);
+  const found = a => a.delta > 0 && a.reason !== 'Ganhei';
+  (c.adjustments || []).filter(found).forEach(a => add(a.delta, lastPrice(c), c.purchaseDate || a.date));
+  const next = { ...c, purchases: lots, smokeHistory, adjustments: (c.adjustments || []).filter(a => !found(a)) };
+  return stock(next).available === stock(c).available && stock(next).transit === stock(c).transit ? next : c;
+}
+const fixable = () => cigars.map(c => [c, asBought(c)]).filter(([a, b]) => a !== b && invested(a) !== invested(b));
 const signed = v => `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`;
 const avgRating = c => { const r = smokesOf(c).filter(s => +s.rating > 0); return r.length ? sum(r, s => s.rating) / r.length : +c.rating || 0 };
 const avgMinutes = c => { const r = smokesOf(c).filter(s => +s.minutes > 0); return r.length ? Math.round(sum(r, s => s.minutes) / r.length) : +c.avgSmokeMinutes || 0 };
@@ -508,7 +526,7 @@ function readingForm() {
 }
 function gapList() {
   const l = cigars.filter(gap).sort((a, b) => Math.abs(gap(b)) - Math.abs(gap(a)));
-  listSheet('Fora das compras', '<p class="sub">Se a compra existiu, abra o charuto e corrija a quantidade em Compras. Depois, ligue "Descontar do estoque" na fumada ou acerte a contagem.</p>' + group('', l.map(c => `<button type="button" class="smoke" data-act="detail" data-id="${c.id}"><span class="txt"><b>${esc(c.name)}</b><small>${gapWhy(c)}</small></span><strong>${signed(gap(c))}</strong></button>`).join('') || '<p class="pad">Tudo confere.</p>'), 'gaps');
+  listSheet('Fora das compras', (fixable().length ? '<button type="button" class="cta" data-act="fixGaps">Registrar como comprados</button><p class="foot">Aumenta a quantidade nas compras pelo preço já registrado. A quantidade em estoque não muda.</p>' : '') + '<p class="sub">Para corrigir um por vez, abra o charuto e corrija a quantidade em Compras. Depois, ligue "Descontar do estoque" na fumada ou acerte a contagem.</p>' + group('', l.map(c => `<button type="button" class="smoke" data-act="detail" data-id="${c.id}"><span class="txt"><b>${esc(c.name)}</b><small>${gapWhy(c)}</small></span><strong>${signed(gap(c))}</strong></button>`).join('') || '<p class="pad">Tudo confere.</p>'), 'gaps');
 }
 function filterSheet() {
   const origins = {}; cigars.forEach(c => c.origin && (origins[plain(c.origin)] ??= c.origin));
@@ -555,6 +573,12 @@ const ACT = {
   edit: e => cigarForm(byId(e)), duplicate: e => { const { id, rating, comments, ...c } = byId(e); closeSheets(); cigarForm(null, { ...c, name: `${c.name} (cópia)` }) },
   archive: async e => { const c = byId(e); closeSheets(); await commit({ ...c, archived: true }, 'Charuto arquivado') }, restore: e => commit({ ...byId(e), archived: false }, 'De volta à coleção'),
   remove: async e => { const c = byId(e); if (!confirm(`Excluir "${c.name}" com ${plural(lotsOf(c).length, 'compra', 'compras')} e ${plural(smokesOf(c).length, 'fumada', 'fumadas')}? Os totais vão mudar.`)) return; await write(s => s.delete(c.id)); cigars = cigars.filter(x => x.id !== c.id); if (timer?.cigarId === c.id) setTimer(null); closeSheets(); render(); toast('Charuto excluído', async () => commit(c)) },
+  fixGaps: async () => {
+    const pairs = fixable(), old = pairs.map(p => p[0]), done = pairs.map(p => sync(p[1])), diff = sum(done, invested) - sum(old, invested);
+    if (!pairs.length || !confirm(`Registrar ${money(diff)} em compras de ${plural(pairs.length, 'charuto', 'charutos')}? O estoque não muda.`)) return;
+    const put = async list => { await write(s => list.forEach(c => s.put(c))); cigars = cigars.map(c => list.find(x => x.id === c.id) || c); render() };
+    await put(done); toast('Compras registradas', () => put(old));
+  },
   gaps: gapList, stores, editStore: e => storeForm(suppliers.find(s => s.id === e.dataset.id)),
   removeStore: async e => { const id = e.dataset.id; if (cigars.some(c => c.supplierId === id || lotsOf(c).some(p => p.supplierId === id))) stop('Esta loja tem compras registradas e não pode ser excluída.'); if (!confirm('Excluir esta loja?')) return; suppliers = suppliers.filter(s => s.id !== id); save(KEY.suppliers, suppliers); e.closest('dialog').close(); render(); stores() },
   wishes: wishList, editWish: e => wishForm(wishes.find(w => w.id === e.dataset.id)), boughtWish: e => { const w = wishes.find(x => x.id === e.dataset.id); cigarForm(null, { name: w.name, unitPrice: w.price, comments: w.notes }, w.id) },
@@ -576,5 +600,5 @@ document.addEventListener('change', async e => {
 });
 $('#importFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) try { await restore(f) } catch (err) { fail(err) } };
 document.querySelectorAll('.tabbar button').forEach(b => { b.innerHTML = icon(b.dataset.icon) + b.innerHTML; b.onclick = () => { ui.tab = b.dataset.tab; render(); scrollTo(0, 0) } });
-if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('service-worker.js?v=2.0.1', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { }));
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('service-worker.js?v=2.0.2', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { }));
 boot().catch(e => { console.error(e); $('#view').innerHTML = '<div class="empty"><b>Não foi possível abrir seus dados</b><p>Nada foi apagado. Feche e abra o app novamente.</p></div>' });
