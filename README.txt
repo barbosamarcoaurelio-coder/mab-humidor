@@ -54,3 +54,5 @@ Versao 2.0.0:
 - Cronometro da fumada, avaliacao por estrelas, sabores por botoes, cadastro curto, arquivar, duplicar, lista de desejos.
 - Indicadores de ritmo, gosto, dinheiro e colecao; sugestao do dia, recompra e esquecidos; umidade e temperatura.
 - Visual no padrao iOS com modo claro e escuro; navegacao em 4 abas (Inicio, Humidor, Diario, Ajustes).
+
+Versao 2.0.1: card Desde o inicio fecha a conta e mostra os charutos fora das compras registradas.

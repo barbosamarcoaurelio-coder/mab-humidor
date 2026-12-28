@@ -1,6 +1,6 @@
 'use strict';
 /* MAB Humidor 2.0 — dados no aparelho (IndexedDB + localStorage), sem servidor. */
-const VERSION = '2.0.0', DB = 'mab-humidor-db', STORE = 'cigars', SAFETY_DB = 'mab-humidor-pre-v2';
+const VERSION = '2.0.1', DB = 'mab-humidor-db', STORE = 'cigars', SAFETY_DB = 'mab-humidor-pre-v2';
 const KEY = { suppliers: 'mab-suppliers', settings: 'mab-settings', backup: 'mab-last-backup', readings: 'mab-readings', wishes: 'mab-wishlist', timer: 'mab-timer' };
 const DEFAULTS = { scoreScale: 5, goodThreshold: .72, referencePrice: 80, humMin: 65, humMax: 72, tempMin: 16, tempMax: 21 };
 const BACKUP_DAYS = 7, FORGOTTEN_DAYS = 180, LOW_STOCK = 2;
@@ -86,6 +86,16 @@ const nextLot = c => remaining(c).lots.find(x => x.left > 0 && x.p.status !== 'E
 const nextCost = c => +(nextLot(c)?.unitPrice ?? lastPrice(c)) || 0;
 const stockValue = c => { const r = remaining(c); return sum(r.lots, x => x.left * x.p.unitPrice) + r.extra * lastPrice(c) };
 const invested = c => sum(lotsOf(c), p => p.quantity * p.unitPrice);
+const smokedValue = c => sum(smokesOf(c), s => s.cost);
+/* Investido + diferença = fumado + estoque. A diferença é o que entrou ou saiu sem compra registrada. */
+const gap = c => Math.round((smokedValue(c) + stockValue(c) - invested(c)) * 100) / 100;
+function gapWhy(c) {
+  const off = smokesOf(c).filter(s => s.retroactive && +s.cost), adj = sum(c.adjustments || [], a => a.delta), why = [];
+  if (off.length) why.push(`${plural(off.length, 'fumada', 'fumadas')} sem desconto do estoque (${money(sum(off, s => s.cost))})`);
+  if (adj) why.push(`acerto de contagem de ${adj > 0 ? '+' : '−'}${plural(Math.abs(adj), 'unidade', 'unidades')}`);
+  return why.join(' · ') || 'custo das fumadas diferente do preço da compra';
+}
+const signed = v => `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`;
 const avgRating = c => { const r = smokesOf(c).filter(s => +s.rating > 0); return r.length ? sum(r, s => s.rating) / r.length : +c.rating || 0 };
 const avgMinutes = c => { const r = smokesOf(c).filter(s => +s.minutes > 0); return r.length ? Math.round(sum(r, s => s.minutes) / r.length) : +c.avgSmokeMinutes || 0 };
 const lastSmoke = c => smokesOf(c).map(s => s.date || '').sort().pop() || '';
@@ -264,6 +274,7 @@ function render() {
   $('#view').innerHTML = `<h1 id="big">${title}</h1>` + { home: homeView, humidor: humidorView, diary: diaryView, settings: settingsView }[ui.tab]();
   if (focused === 'q') { const i = $('#q'); i?.focus(); i?.setSelectionRange(pos, pos) }
   document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === ui.tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if ($('dialog[data-list=gaps]')) gapList();
   const open = $('dialog[data-detail]'); if (open) { const c = cigars.find(x => x.id === open.dataset.detail); c ? $('.sheetBody', open).innerHTML = detailBody(c) : open.close() }
   watchTitle(); tick();
 }
@@ -320,7 +331,7 @@ function moneyView() {
   const short = v => v >= 1000 ? num(v / 1000) + ' mil' : num(v, 0);
   return `<div class="tiles">${tile('Gasto no mês', money(s.month), delta(s.month, s.prevMonth, 'sobre o mês anterior'))}${tile('Gasto no ano', money(s.year), delta(s.year, s.prevYear, 'sobre o ano anterior'))}${tile('Custo por hora', k.hour ? money(k.hour) : '–', 'de fumada')}${tile('Custo por charuto', k.unit ? money(k.unit) : '–', 'média dos fumados')}</div>`
     + group('Compras e consumo', columns(ms, [{ k: 'buy', t: 'Compras', c: 'a', f: money, short }, { k: 'use', t: 'Consumo', c: 'b', f: money, short }]), 'Valores em reais. As comparações usam o mesmo número de dias do período anterior.')
-    + group('Desde o início', cell('Total investido', money(sum(cigars, invested))) + cell('Valor fumado', money(sum(xs, x => x.s.cost))) + cell('Valor em estoque', money(sum(active(), stockValue))));
+    + group('Desde o início', cell('Compras registradas', money(sum(cigars, invested))) + (cigars.some(gap) ? nav('gaps', 'Fora das compras', signed(sum(cigars, gap))) : '') + cell('Valor fumado', '−' + money(sum(cigars, smokedValue))) + (sum(cigars.filter(c => c.archived), stockValue) ? cell('Estoque arquivado', '−' + money(sum(cigars.filter(c => c.archived), stockValue))) : '') + cell('Valor em estoque', money(sum(active(), stockValue))), cigars.some(gap) ? 'Fora das compras são charutos fumados ou contados no estoque sem compra registrada, ou que saíram sem ser fumados. Toque para ver quais.' : '');
 }
 function stockView() {
   const g = k => { const o = {}; active().forEach(c => { const n = Math.max(0, stock(c).total); if (n) { const id = plain(c[k]) || '-'; o[id] ??= { name: label(c[k]) || 'Não informado', v: 0 }; o[id].v += n } }); return Object.values(o).sort((a, b) => b.v - a.v).slice(0, 6) };
@@ -369,7 +380,7 @@ function detailBody(c) {
     + group('Compras', lots.map(({ p, left }) => `<div class="row"><button type="button" class="main" data-act="editLot" ${d} data-sub="${p.id}"><span class="txt"><b>${num(p.quantity)} × ${money(p.unitPrice)}</b><small>${[showDay(p.date), esc(supplierName(p.supplierId)), p.status === 'Em transito' ? 'a caminho' : left ? `${left === 1 ? 'resta' : 'restam'} ${num(left)}` : 'lote terminado'].filter(Boolean).join(' · ')}</small></span></button>${p.status === 'Em transito' ? `<button type="button" class="pill" data-act="receive" ${d} data-sub="${p.id}">Recebi</button>` : ''}</div>`).join('') + (c.adjustments || []).map(a => `<div class="cell"><span>${esc(a.reason)} · ${showDay(a.date)}</span><b>${a.delta > 0 ? '+' : '−'}${num(Math.abs(a.delta))}</b></div>`).join('') + nav('adjust', 'Acertar contagem do estoque', '', d))
     + (sm.length ? group('Fumadas', sm.map(x => smokeRow(c, x, false)).join('')) : '')
     + group('Características', (opt('Vitola', [c.vitolaFormat, c.length && `${c.length} mm`, c.ringGauge && `ring ${c.ringGauge}`].filter(Boolean).join(' · ')) + opt('Capa', c.wrapper) + opt('Capote', c.binder) + opt('Miolo', c.filler) + opt('Tempo médio', avgMinutes(c) ? `${avgMinutes(c)} min` : '') + opt('Sabores', c.flavors) + opt('Com álcool', c.pairingAlcoholic) + opt('Sem álcool', c.pairingNonAlcoholic) + opt('Comentários', c.comments)) || '<p class="pad">Nada informado ainda.</p>')
-    + group('Valores', cell('Investido', money(invested(c))) + cell('Fumado', money(sum(sm, x => x.cost))) + cell('Em estoque', money(stockValue(c))) + cell('Custo-benefício', benefit(c)))
+    + group('Valores', cell('Investido', money(invested(c))) + (gap(c) ? cell('Fora das compras', signed(gap(c))) : '') + cell('Fumado', money(smokedValue(c))) + cell('Em estoque', money(stockValue(c))) + cell('Custo-benefício', benefit(c)))
     + group('', nav('edit', 'Editar características', '', d) + nav('duplicate', 'Duplicar', '', d) + (c.archived ? '' : `<button type="button" class="cell nav" data-act="archive" ${d}><span>Arquivar</span></button>`) + `<button type="button" class="cell nav red" data-act="remove" ${d}><span>Excluir com todo o histórico</span></button>`, 'Arquivar tira o charuto da coleção, mas mantém fumadas e gastos nos indicadores.');
 }
 
@@ -495,6 +506,10 @@ function readingList() {
 function readingForm() {
   sheet({ title: 'Nova medição', body: group('', field('humidity', 'Umidade (%)', '', `${DEC} max="100"`) + field('temp', 'Temperatura (°C)', '', DEC) + field('date', 'Data', today(), 'type="date" required')), onSave: async x => { if (!x.humidity && !x.temp) stop('Informe a umidade ou a temperatura.'); readings = [{ id: uid(), date: x.date, humidity: x.humidity ? +x.humidity : null, temp: x.temp ? +x.temp : null }, ...readings].sort((a, b) => b.date.localeCompare(a.date)); save(KEY.readings, readings); render(); return readingList } });
 }
+function gapList() {
+  const l = cigars.filter(gap).sort((a, b) => Math.abs(gap(b)) - Math.abs(gap(a)));
+  listSheet('Fora das compras', '<p class="sub">Se a compra existiu, abra o charuto e corrija a quantidade em Compras. Depois, ligue "Descontar do estoque" na fumada ou acerte a contagem.</p>' + group('', l.map(c => `<button type="button" class="smoke" data-act="detail" data-id="${c.id}"><span class="txt"><b>${esc(c.name)}</b><small>${gapWhy(c)}</small></span><strong>${signed(gap(c))}</strong></button>`).join('') || '<p class="pad">Tudo confere.</p>'), 'gaps');
+}
 function filterSheet() {
   const origins = {}; cigars.forEach(c => c.origin && (origins[plain(c.origin)] ??= c.origin));
   sheet({ title: 'Filtros', saveText: 'Aplicar', body: group('', pick('sort', 'Ordenar por', ui.sort, [['name', 'Nome'], ['rating', 'Maior nota'], ['quantity', 'Maior estoque'], ['priceAsc', 'Menor preço'], ['priceDesc', 'Maior preço']])) + group('', pick('origin', 'Origem', ui.origin, [['', 'Todas'], ...Object.entries(origins)]) + pick('strength', 'Força', ui.strength, [['', 'Todas'], 'Leve', 'Media', 'Forte']) + pick('benefit', 'Custo-benefício', ui.benefit, [['', 'Todos'], 'Excelente', 'Muito bom', 'Bom', 'Regular', 'Ruim', 'Sem avaliação']) + toggle('archived', 'Ver arquivados', ui.archived)), onSave: async x => { Object.assign(ui, x, { archived: !!x.archived }); render() } });
@@ -540,7 +555,7 @@ const ACT = {
   edit: e => cigarForm(byId(e)), duplicate: e => { const { id, rating, comments, ...c } = byId(e); closeSheets(); cigarForm(null, { ...c, name: `${c.name} (cópia)` }) },
   archive: async e => { const c = byId(e); closeSheets(); await commit({ ...c, archived: true }, 'Charuto arquivado') }, restore: e => commit({ ...byId(e), archived: false }, 'De volta à coleção'),
   remove: async e => { const c = byId(e); if (!confirm(`Excluir "${c.name}" com ${plural(lotsOf(c).length, 'compra', 'compras')} e ${plural(smokesOf(c).length, 'fumada', 'fumadas')}? Os totais vão mudar.`)) return; await write(s => s.delete(c.id)); cigars = cigars.filter(x => x.id !== c.id); if (timer?.cigarId === c.id) setTimer(null); closeSheets(); render(); toast('Charuto excluído', async () => commit(c)) },
-  stores, editStore: e => storeForm(suppliers.find(s => s.id === e.dataset.id)),
+  gaps: gapList, stores, editStore: e => storeForm(suppliers.find(s => s.id === e.dataset.id)),
   removeStore: async e => { const id = e.dataset.id; if (cigars.some(c => c.supplierId === id || lotsOf(c).some(p => p.supplierId === id))) stop('Esta loja tem compras registradas e não pode ser excluída.'); if (!confirm('Excluir esta loja?')) return; suppliers = suppliers.filter(s => s.id !== id); save(KEY.suppliers, suppliers); e.closest('dialog').close(); render(); stores() },
   wishes: wishList, editWish: e => wishForm(wishes.find(w => w.id === e.dataset.id)), boughtWish: e => { const w = wishes.find(x => x.id === e.dataset.id); cigarForm(null, { name: w.name, unitPrice: w.price, comments: w.notes }, w.id) },
   removeWish: e => { wishes = wishes.filter(w => w.id !== e.dataset.id); save(KEY.wishes, wishes); e.closest('dialog').close(); render(); wishList() },
@@ -561,5 +576,5 @@ document.addEventListener('change', async e => {
 });
 $('#importFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) try { await restore(f) } catch (err) { fail(err) } };
 document.querySelectorAll('.tabbar button').forEach(b => { b.innerHTML = icon(b.dataset.icon) + b.innerHTML; b.onclick = () => { ui.tab = b.dataset.tab; render(); scrollTo(0, 0) } });
-if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('service-worker.js?v=2.0.0', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { }));
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('service-worker.js?v=2.0.1', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { }));
 boot().catch(e => { console.error(e); $('#view').innerHTML = '<div class="empty"><b>Não foi possível abrir seus dados</b><p>Nada foi apagado. Feche e abra o app novamente.</p></div>' });
