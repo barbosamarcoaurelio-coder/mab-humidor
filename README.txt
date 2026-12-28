@@ -45,3 +45,12 @@ Versao 1.3.0: fluxo Fumei um com avaliacao/comentarios/tempo/sabores; historico 
 Versao 1.3.1: avaliacao guiada no registro de fumada, com significados de 1 Ruim a 5 Excelente e suporte a meios pontos.
 
 Versao 1.6.0: aba Fumei na barra inferior com listagem de todas as fumadas ordenadas da mais recente para a mais antiga; exibicao das caracteristicas cadastradas do charuto (foto, nome, origem, forca, vitola e composicao) e dados da fumada (data, nota, tempo real, sabores e comentarios); total de fumadas e busca por nome; edicao de qualquer campo da fumada pelo dialogo #smokeDlg sem alterar estoque, custo ou retroactive; recalculo automatico de nota e tempo medio; atalho para edicao dos dados do charuto; geracao automatica de IDs para fumadas legadas; navegacao inferior ajustada para 5 abas.
+
+Versao 2.0.0:
+- Estoque calculado por lote: compras a caminho nao bloqueiam mais o que ja esta em casa.
+- Compras e fumadas podem ser corrigidas e excluidas; acerto de contagem com motivo; desfazer.
+- Datas no fuso do aparelho; notas convertidas ao trocar a escala; limite para Bom passa a valer.
+- Importacao de backup em transacao unica; fotos novas reduzidas; copia de seguranca dos dados antes da migracao.
+- Cronometro da fumada, avaliacao por estrelas, sabores por botoes, cadastro curto, arquivar, duplicar, lista de desejos.
+- Indicadores de ritmo, gosto, dinheiro e colecao; sugestao do dia, recompra e esquecidos; umidade e temperatura.
+- Visual no padrao iOS com modo claro e escuro; navegacao em 4 abas (Inicio, Humidor, Diario, Ajustes).
